@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Uncanny Valley - Pink Room & Fractal Sky</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Courier New', monospace; }
+        canvas { display: block; width: 100vw; height: 100vh; }
+        #ui {
+            position: absolute; bottom: 30px; width: 100%; text-align: center;
+            color: #fff; font-size: 14px; font-weight: bold; text-transform: uppercase;
+            letter-spacing: 2px; text-shadow: 1px 1px 3px #000; z-index: 20; pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui">CLICK: ROSTRO | VINILO | FONDO</div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.9.1/gsap.min.js"></script>
+
+    <!-- Shader para Nubes Fractales (fBm) -->
+    <script id="skyVertex" type="x-shader/x-vertex">
+        varying vec2 vUv;
+        void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+    </script>
+
+    <script id="skyFragment" type="x-shader/x-fragment">
+        uniform float time;
+        varying vec2 vUv;
+
+        // Generador pseudo-aleatorio
+        float random(in vec2 st) { return fract(sin(dot(st.xy, vec2(12.9898,78.233))) * 43758.5453123); }
+
+        // Ruido de Perlin 2D
+        float noise(in vec2 st) {
+            vec2 i = floor(st); vec2 f = fract(st);
+            float a = random(i); float b = random(i + vec2(1.0, 0.0));
+            float c = random(i + vec2(0.0, 1.0)); float d = random(i + vec2(1.0, 1.0));
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(a, b, u.x) + (c - a)* u.y * (1.0 - u.x) + (d - b) * u.x * u.y;
+        }
+
+        // Fractional Brownian Motion
+        float fbm(in vec2 st) {
+            float value = 0.0; float amplitude = 0.5; vec2 shift = vec2(100.0);
+            mat2 rot = mat2(cos(0.5), sin(0.5), -sin(0.5), cos(0.50));
+            for (int i = 0; i < 5; i++) {
+                value += amplitude * noise(st);
+                st = rot * st * 2.0 + shift;
+                amplitude *= 0.5;
+            }
+            return value;
+        }
+
+        void main() {
+            vec2 st = vUv * 4.0; // Escala fractal
+            st.x -= time * 0.03; // Movimiento horizontal
+
+            float n = fbm(st);
+            
+            vec3 skyColor = vec3(0.2, 0.5, 0.9); // Azul
+            vec3 cloudColor = vec3(1.0, 1.0, 1.0); // Blanco
+            
+            // Contraste para separar nubes del cielo
+            float cloudCover = smoothstep(0.3, 0.7, n);
+            
+            vec3 color = mix(skyColor, cloudColor, cloudCover);
+            gl_FragColor = vec4(color, 1.0);
+        }
+    </script>
+
+    <script>
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+
+        // --- GESTOR DE TEXTURAS (CORS Enabled) ---
+        const textureLoader = new THREE.TextureLoader();
+        textureLoader.setCrossOrigin('anonymous');
+
+        // URLs de Unsplash Source (Texturas fotorrealistas para mapeo low-poly)
+        const texFace = textureLoader.load('https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?ixlib=rb-4.0.3&auto=format&fit=crop&w=512&q=80');
+        const texClothes = textureLoader.load('https://images.unsplash.com/photo-1580245003507-2c28659a85eb?ixlib=rb-4.0.3&auto=format&fit=crop&w=512&q=80');
+        const texWood = textureLoader.load('https://images.unsplash.com/photo-1546484396-fb3fc6f95f98?ixlib=rb-4.0.3&auto=format&fit=crop&w=512&q=80');
+        const texFabric = textureLoader.load('https://images.unsplash.com/photo-1605518216938-7c31b7b14ad0?ixlib=rb-4.0.3&auto=format&fit=crop&w=512&q=80');
+        const texPlaster = textureLoader.load('https://images.unsplash.com/photo-1518098268026-4e89f1a2cd8e?ixlib=rb-4.0.3&auto=format&fit=crop&w=512&q=80');
+
+        // Ajustes de repetición
+        texPlaster.wrapS = texPlaster.wrapT = THREE.RepeatWrapping;
+        texPlaster.repeat.set(4, 2);
+
+        // --- ILUMINACIÓN ---
+        scene.add(new THREE.AmbientLight(0xffb6c1, 0.6)); // Luz ambiental rosa
+        
+        const mainLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        mainLight.position.set(5, 10, 5);
+        scene.add(mainLight);
+
+        // --- CONSTRUCCIÓN DEL ENTORNO ---
+        const interactables = [];
+
+        // Cielo Fractal (Techo falso)
+        const skyUniforms = { time: { value: 0.0 } };
+        const skyMat = new THREE.ShaderMaterial({
+            vertexShader: document.getElementById('skyVertex').textContent,
+            fragmentShader: document.getElementById('skyFragment').textContent,
+            uniforms: skyUniforms,
+            side: THREE.DoubleSide
+        });
+        const sky = new THREE.Mesh(new THREE.PlaneGeometry(50, 50), skyMat);
+        sky.rotation.x = Math.PI / 2;
+        sky.position.y = 8;
+        scene.add(sky);
+
+        // Habitación Rosa (Paredes y Suelo)
+        const roomGroup = new THREE.Group();
+        const wallMat = new THREE.MeshStandardMaterial({ color: 0xffa6c9, map: texPlaster, roughness: 0.9 });
+        
+        const floor = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), wallMat);
+        floor.rotation.x = -Math.PI / 2;
+        roomGroup.add(floor);
+
+        const wallBack = new THREE.Mesh(new THREE.PlaneGeometry(20, 8), wallMat);
+        wallBack.position.set(0, 4, -5);
+        roomGroup.add(wallBack);
+
+        const wallLeft = new THREE.Mesh(new THREE.PlaneGeometry(20, 8), wallMat);
+        wallLeft.rotation.y = Math.PI / 2;
+        wallLeft.position.set(-8, 4, 0);
+        roomGroup.add(wallLeft);
+
+        scene.add(roomGroup);
+
+        // Sillón
+        const chairMat = new THREE.MeshStandardMaterial({ map: texFabric, roughness: 0.8 });
+        const chair = new THREE.Mesh(new THREE.BoxGeometry(3, 1.5, 2.5), chairMat);
+        chair.position.set(0, 0.75, 0);
+        scene.add(chair);
+
+        // Personaje Uncanny Valley
+        const charGroup = new THREE.Group();
+        
+        // Cuerpo con textura de ropa
+        const bodyMat = new THREE.MeshStandardMaterial({ map: texClothes });
+        const body = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.8, 1), bodyMat);
+        body.position.y = 2.4;
+        charGroup.add(body);
+
+        // Cabeza con textura fotorrealista proyectada (Efecto PS1/PS2)
+        const headMat = new THREE.MeshStandardMaterial({ map: texFace });
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.8, 0.8), headMat);
+        head.position.y = 3.8;
+        head.name = "head"; 
+        charGroup.add(head);
+        interactables.push(head);
+
+        // Auriculares (Plástico negro)
+        const hpMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.4 });
+        const hp = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 1.1, 8), hpMat);
+        hp.rotation.z = Math.PI / 2;
+        hp.position.y = 3.8;
+        charGroup.add(hp);
+
+        scene.add(charGroup);
+
+        // Equipo de sonido y Vinilo
+        const audioUnitMat = new THREE.MeshStandardMaterial({ map: texWood });
+        const audioUnit = new THREE.Mesh(new THREE.BoxGeometry(2, 1.5, 2), audioUnitMat);
+        audioUnit.position.set(4, 0.75, 0);
+        scene.add(audioUnit);
+
+        const vinylGroup = new THREE.Group();
+        const vinylMat = new THREE.MeshStandardMaterial({ color: 0x050505 });
+        const vinyl = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, 0.05, 16), vinylMat);
+        vinylGroup.position.set(4, 1.52, 0);
+        vinylGroup.add(vinyl);
+
+        const vinylHitbox = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 0.5, 8), new THREE.MeshBasicMaterial({visible: false}));
+        vinylHitbox.name = "vinyl";
+        vinylGroup.add(vinylHitbox);
+        interactables.push(vinylHitbox);
+
+        textureLoader.load('https://img.youtube.com/vi/F7id-6_oU4c/hqdefault.jpg', function(texture) {
+            const cover = new THREE.Mesh(new THREE.CircleGeometry(0.35, 12), new THREE.MeshBasicMaterial({ map: texture }));
+            cover.rotation.x = -Math.PI / 2;
+            cover.position.y = 0.03;
+            vinylGroup.add(cover);
+        });
+        scene.add(vinylGroup);
+
+        // Cable
+        const curve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(-0.6, 3.8, 0), new THREE.Vector3(-1.5, 1.0, 1),
+            new THREE.Vector3(2.0, 0.2, 1.5), new THREE.Vector3(3.5, 1.0, 0)
+        ]);
+        const cable = new THREE.Mesh(new THREE.TubeGeometry(curve, 15, 0.04, 5, false), new THREE.MeshBasicMaterial({ color: 0x111111 }));
+        scene.add(cable);
+
+        // Humo Realista (Planos con opacidad)
+        const smokeParticles = [];
+        const smokeMat = new THREE.MeshBasicMaterial({ color: 0xdddddd, transparent: true, opacity: 0.1, depthWrite: false });
+        // Mapeando una de las texturas de la pared con baja opacidad para simular densidad
+        smokeMat.map = texPlaster; 
+
+        for(let i = 0; i < 15; i++) {
+            const p = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.5), smokeMat.clone());
+            p.position.set(0, 3.5, 0.8);
+            p.userData = { yOff: Math.random() * Math.PI * 2, speed: 0.01 + Math.random() * 0.01 };
+            scene.add(p);
+            smokeParticles.push(p);
+        }
+
+        // --- CÁMARA E INTERACCIÓN ---
+        const camDefault = { x: 0, y: 5, z: 8, lx: 1, ly: 2, lz: 0 };
+        camera.position.set(camDefault.x, camDefault.y, camDefault.z);
+        const lookTarget = new THREE.Vector3(camDefault.lx, camDefault.ly, camDefault.lz);
+        camera.lookAt(lookTarget);
+
+        let isZoomed = false;
+
+        window.addEventListener('click', (event) => {
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(interactables);
+
+            if (intersects.length > 0) {
+                const target = intersects[0].object.name;
+                if (target === "head" && !isZoomed) {
+                    isZoomed = true;
+                    gsap.to(camera.position, { x: 0, y: 3.8, z: 2, duration: 1.5, ease: "power2.inOut" });
+                    gsap.to(lookTarget, { x: 0, y: 3.8, z: 0, duration: 1.5, onUpdate: () => camera.lookAt(lookTarget) });
+                    gsap.to(head.scale, { x: 1.1, y: 0.9, z: 1.05, duration: 0.3, yoyo: true, repeat: 1, delay: 1.2 }); // Sonrisa uncanny
+                } else if (target === "vinyl" && !isZoomed) {
+                    isZoomed = true;
+                    gsap.to(camera.position, { x: 4, y: 3, z: 2, duration: 1.5, ease: "power2.inOut" });
+                    gsap.to(lookTarget, { x: 4, y: 1.5, z: 0, duration: 1.5, onUpdate: () => camera.lookAt(lookTarget) });
+                }
+            } else if (isZoomed) {
+                isZoomed = false;
+                gsap.to(camera.position, { x: camDefault.x, y: camDefault.y, z: camDefault.z, duration: 1.5, ease: "power2.inOut" });
+                gsap.to(lookTarget, { x: camDefault.lx, y: camDefault.ly, z: camDefault.lz, duration: 1.5, onUpdate: () => camera.lookAt(lookTarget) });
+            }
+        });
+
+        // --- RENDER LOOP ---
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const time = clock.getElapsedTime();
+
+            // Actualizar Shader del Cielo
+            skyUniforms.time.value = time;
+
+            // Rotar Vinilo
+            vinylGroup.rotation.y += 0.03;
+
+            // Animar Humo (Billboard effect + espiral)
+            smokeParticles.forEach((p) => {
+                p.position.y += p.userData.speed;
+                p.position.x = Math.sin(p.position.y * 2 + p.userData.yOff) * 0.2;
+                p.position.z = 0.8 + Math.cos(p.position.y * 2 + p.userData.yOff) * 0.2;
+                
+                p.scale.setScalar(1 + (p.position.y - 3.5)); 
+                p.material.opacity = 0.15 * (1 - ((p.position.y - 3.5) / 3)); 
+                
+                // Billboard: hacer que los planos siempre miren a la cámara
+                p.quaternion.copy(camera.quaternion);
+
+                if (p.position.y > 6.5) {
+                    p.position.y = 3.5;
+                    p.scale.setScalar(1);
+                }
+            });
+
+            charGroup.position.y = Math.sin(time * 2) * 0.02;
+
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
